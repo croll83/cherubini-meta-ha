@@ -13,11 +13,23 @@ CMD = {
     "stop": ("stop",              "0A,0A,01"),
     "my":   ("preferredPosition", "0A,1E,01"),
 }
-_HEADERS = {"appid": "metaCherubini", "content-type": "application/json"}
+# "connection: close": il gateway chiude i keep-alive idle e il primo riuso
+# della connessione stantia esplode con ECONNRESET — meglio una connessione
+# fresca per ogni comando (LAN, latenza irrilevante, comandi rari).
+_HEADERS = {"appid": "metaCherubini", "content-type": "application/json",
+            "connection": "close"}
 
 
-class CherubiniApiError(Exception):
-    """Errore generico API."""
+from homeassistant.exceptions import HomeAssistantError
+
+
+class CherubiniApiError(HomeAssistantError):
+    """Errore generico API.
+
+    Deriva da HomeAssistantError così `continue_on_error` nelle automazioni
+    può sopprimerlo: un'eccezione "sconosciuta" abortirebbe la sequenza
+    (è quello che lasciava le luci accese nel Buonanotte).
+    """
 
 
 class CherubiniAuthError(CherubiniApiError):
@@ -40,7 +52,8 @@ class CherubiniMetaApi:
     def _base(self) -> str:
         return f"http://{self._host}"
 
-    async def _post(self, path: str, body: dict, auth: bool = True):
+    async def _post(self, path: str, body: dict, auth: bool = True,
+                    _retry: bool = True):
         headers = dict(_HEADERS)
         if auth:
             headers["authorization"] = self._token or ""
@@ -50,6 +63,14 @@ class CherubiniMetaApi:
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 return resp.status, await resp.text()
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError) as err:
+            # connessione resettata dal gateway: un retry su connessione
+            # fresca risolve quasi sempre
+            if _retry:
+                _LOGGER.debug("connessione resettata (%s), retry", err)
+                await asyncio.sleep(0.3)
+                return await self._post(path, body, auth=auth, _retry=False)
+            raise CherubiniApiError(f"connessione fallita: {err}") from err
         except aiohttp.ClientError as err:
             raise CherubiniApiError(f"connessione fallita: {err}") from err
         except asyncio.TimeoutError as err:
