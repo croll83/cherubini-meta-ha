@@ -34,7 +34,7 @@ class CherubiniSwitch(CherubiniEntity, SwitchEntity):
     """
 
     def __init__(self, coordinator, gw, ifd, data) -> None:
-        super().__init__(coordinator, ifd, data)
+        super().__init__(coordinator, ifd, data, gw)
         self._attr_unique_id = f"cherubini_{gw}_{ifd}_switch"
         self._attr_name = None
         self._unsub_refresh = None

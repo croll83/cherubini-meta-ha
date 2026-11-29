@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import math
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
@@ -224,8 +225,14 @@ class CherubiniMetaApi:
             is_on = st > 0
         # l'app usa headerData.duration (= additional.duration) se impostata
         dur = ad.get("duration")
+        if isinstance(dur, str):
+            # l'app fa `duration * 1`: una stringa numerica vale come numero
+            try:
+                dur = float(dur)
+            except ValueError:
+                dur = None
         if not (isinstance(dur, (int, float)) and not isinstance(dur, bool)
-                and dur > 0):
+                and math.isfinite(dur) and dur > 0):
             dur = None
         return {
             "kind": "switch",
