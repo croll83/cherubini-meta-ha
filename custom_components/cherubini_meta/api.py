@@ -47,6 +47,8 @@ class CherubiniMetaApi:
         self._pass = password
         self._token: str | None = None
         self._lock = asyncio.Lock()
+        # dispositivi non gestiti già segnalati nel log (una volta sola)
+        self._logged_unsupported: set[str] = set()
 
     @property
     def _base(self) -> str:
@@ -135,6 +137,7 @@ class CherubiniMetaApi:
         for nd in await self.get_dashboard():
             itf = nd.get("interface", {}) or {}
             if itf.get("name") != IF_TAPPARELLA:
+                self._log_unsupported(nd)
                 continue
             ad = nd.get("additional", {}) or {}
             st = (itf.get("statusData") or {}).get("state")
@@ -147,3 +150,28 @@ class CherubiniMetaApi:
                 "position": pos,
             })
         return covers
+
+    def _log_unsupported(self, nd: dict) -> None:
+        """Logga in debug, una volta, i dispositivi del gateway non gestiti.
+
+        Serve per aggiungere nuovi tipi (es. relè Z-Wave): con il logger
+        `custom_components.cherubini_meta` a debug l'utente può mandarci
+        interfaccia e descrizione del dispositivo.
+        """
+        itf = nd.get("interface", {}) or {}
+        if not isinstance(itf, dict):
+            return
+        key = f"{nd.get('n_id')}|{itf.get('name')}|{itf.get('if_desc')}"
+        if key in self._logged_unsupported:
+            return
+        self._logged_unsupported.add(key)
+        ad = nd.get("additional", {}) or {}
+        if not isinstance(ad, dict):
+            ad = {}
+        _LOGGER.debug(
+            "Dispositivo non gestito: n_id=%s interface=%s if_desc=%s deviceType=%s "
+            "nodeName=%s epName=%s roomName=%s statusData=%s",
+            nd.get("n_id"), itf.get("name"), itf.get("if_desc"), nd.get("deviceType"),
+            nd.get("nodeName"), ad.get("epName"), ad.get("roomName"),
+            str(itf.get("statusData"))[:200],
+        )
