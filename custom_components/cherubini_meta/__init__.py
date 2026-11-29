@@ -1,4 +1,4 @@
-"""Integrazione Cherubini META (tapparelle 433 via gateway METAHome locale)."""
+"""Integrazione Cherubini META (tapparelle 433 e relè Z-Wave via gateway METAHome locale)."""
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
@@ -10,7 +10,7 @@ from .api import CherubiniMetaApi
 from .coordinator import CherubiniCoordinator
 from .const import DOMAIN
 
-PLATFORMS: list[Platform] = [Platform.COVER, Platform.BUTTON]
+PLATFORMS: list[Platform] = [Platform.COVER, Platform.BUTTON, Platform.SWITCH]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

@@ -13,7 +13,10 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class CherubiniCoordinator(DataUpdateCoordinator):
-    """Tiene aggiornato lo stato delle tapparelle."""
+    """Tiene aggiornato lo stato di tapparelle e relè.
+
+    data = {ifd: dispositivo}; ogni dispositivo ha "kind" ("cover"/"switch").
+    """
 
     def __init__(self, hass: HomeAssistant, api: CherubiniMetaApi) -> None:
         super().__init__(
@@ -24,7 +27,12 @@ class CherubiniCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict:
         try:
-            covers = await self.api.get_covers()
+            devices = await self.api.get_devices()
         except CherubiniApiError as err:
             raise UpdateFailed(str(err)) from err
-        return {c["ifd"]: c for c in covers if c.get("ifd")}
+        return {d["ifd"]: d for d in devices if d.get("ifd")}
+
+    def of_kind(self, kind: str) -> dict:
+        """Sottoinsieme {ifd: dispositivo} di un tipo."""
+        return {ifd: d for ifd, d in (self.data or {}).items()
+                if d.get("kind") == kind}

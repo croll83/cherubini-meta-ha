@@ -17,7 +17,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
         CherubiniCover(coordinator, ifd, data)
-        for ifd, data in coordinator.data.items()
+        for ifd, data in coordinator.of_kind("cover").items()
     )
 
 

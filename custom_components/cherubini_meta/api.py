@@ -13,6 +13,18 @@ CMD = {
     "stop": ("stop",              "0A,0A,01"),
     "my":   ("preferredPosition", "0A,1E,01"),
 }
+
+# Z-Wave: l'app (com.cherubini.meta 1.14.0, template "switchBinarySet") manda
+# i comandi Z-Ware via /api/zCmd/ZWCmd con uriAPI = CGI zwif_switch;
+# cmd 4 = set, value 255 = acceso / 0 = spento, dur = durata (255 = default
+# del dispositivo, quella che l'app usa se l'utente non ne ha impostata una).
+ZW_CMD_PATH = "/api/zCmd/ZWCmd"
+ZWIF_SWITCH = "/cgi/zcgi/networks//zwif_switch"
+ZW_SWITCH_SET = 4
+ZW_ON = 255
+ZW_OFF = 0
+ZW_DUR_DEFAULT = 255
+
 # "connection: close": il gateway chiude i keep-alive idle e il primo riuso
 # della connessione stantia esplode con ECONNRESET — meglio una connessione
 # fresca per ogni comando (LAN, latenza irrilevante, comandi rari).
@@ -130,31 +142,105 @@ class CherubiniMetaApi:
         if status != 200:
             raise CherubiniApiError(f"control HTTP {status}")
 
-    async def get_covers(self) -> list[dict]:
-        """Scopre le tapparelle dal dashboard."""
-        from .const import IF_TAPPARELLA
-        covers = []
+    async def switch_binary_set(self, ifd: int, on: bool,
+                                dur: int | None = None) -> None:
+        """Accende/spegne un'interfaccia Z-Wave COMMAND_CLASS_SWITCH_BINARY.
+
+        Stesso body dell'app (switchBinaryClass.set): uriData con cmd/ifd/
+        value/dur, più preParam/timeStamp/firstDelay del template, che
+        l'app passa così com'è all'HTTP POST.
+        """
+        body = {
+            "uriAPI": ZWIF_SWITCH,
+            "uriData": {
+                "cmd": ZW_SWITCH_SET,
+                "ifd": ifd,
+                "value": ZW_ON if on else ZW_OFF,
+                "dur": dur or ZW_DUR_DEFAULT,
+            },
+            "preParam": ["ifd"],
+            "timeStamp": 0,
+            "firstDelay": 1000,
+        }
+        async with self._lock:
+            status, text = await self._auth_post(ZW_CMD_PATH, body)
+        _LOGGER.debug("zwif_switch ifd=%s on=%s -> HTTP %s %s",
+                      ifd, on, status, (text or "")[:200])
+        if status != 200:
+            raise CherubiniApiError(f"zwif_switch HTTP {status}")
+
+    async def get_devices(self) -> list[dict]:
+        """Scopre dal dashboard tapparelle 433 e relè Z-Wave on/off.
+
+        Ogni elemento ha "kind" ("cover" o "switch") e "ifd" (if_desc,
+        l'identificativo da usare nei comandi).
+        """
+        from .const import IF_SWITCH_BINARY, IF_TAPPARELLA
+        devices = []
         for nd in await self.get_dashboard():
-            itf = nd.get("interface", {}) or {}
-            if itf.get("name") != IF_TAPPARELLA:
-                self._log_unsupported(nd)
+            if not isinstance(nd, dict):
                 continue
-            ad = nd.get("additional", {}) or {}
-            st = (itf.get("statusData") or {}).get("state")
-            pos = int(st) if isinstance(st, (int, float)) and 0 <= st <= 100 else None
-            covers.append({
-                "ifd": itf.get("if_desc"),
-                "n_id": nd.get("n_id"),
-                "name": ad.get("epName") or ad.get("roomName") or str(nd.get("n_id")),
-                "room": ad.get("roomName"),
-                "position": pos,
-            })
-        return covers
+            itf = nd.get("interface", {}) or {}
+            if not isinstance(itf, dict):
+                itf = {}
+            name = itf.get("name")
+            if name == IF_TAPPARELLA:
+                devices.append(self._parse_cover(nd, itf))
+            elif name == IF_SWITCH_BINARY and nd.get("deviceType") != "WIFI":
+                # i relè WiFi usano un altro percorso nell'app (wifiSimpleSwitch)
+                devices.append(self._parse_switch(nd, itf))
+            else:
+                self._log_unsupported(nd)
+        return devices
+
+    async def get_covers(self) -> list[dict]:
+        """Solo le tapparelle (compatibilità)."""
+        return [d for d in await self.get_devices() if d["kind"] == "cover"]
+
+    @staticmethod
+    def _additional(nd: dict) -> dict:
+        ad = nd.get("additional", {}) or {}
+        return ad if isinstance(ad, dict) else {}
+
+    def _parse_cover(self, nd: dict, itf: dict) -> dict:
+        ad = self._additional(nd)
+        st = (itf.get("statusData") or {}).get("state")
+        pos = int(st) if isinstance(st, (int, float)) and 0 <= st <= 100 else None
+        return {
+            "kind": "cover",
+            "ifd": itf.get("if_desc"),
+            "n_id": nd.get("n_id"),
+            "name": ad.get("epName") or ad.get("roomName") or str(nd.get("n_id")),
+            "room": ad.get("roomName"),
+            "position": pos,
+        }
+
+    def _parse_switch(self, nd: dict, itf: dict) -> dict:
+        ad = self._additional(nd)
+        sd = itf.get("statusData") or {}
+        st = sd.get("state") if isinstance(sd, dict) else None
+        is_on = None
+        if isinstance(st, (int, float)) and not isinstance(st, bool):
+            is_on = st > 0
+        # l'app usa headerData.duration (= additional.duration) se impostata
+        dur = ad.get("duration")
+        if not (isinstance(dur, (int, float)) and not isinstance(dur, bool)
+                and dur > 0):
+            dur = None
+        return {
+            "kind": "switch",
+            "ifd": itf.get("if_desc"),
+            "n_id": nd.get("n_id"),
+            "name": ad.get("epName") or ad.get("roomName") or str(nd.get("n_id")),
+            "room": ad.get("roomName"),
+            "is_on": is_on,
+            "duration": int(dur) if dur is not None else None,
+        }
 
     def _log_unsupported(self, nd: dict) -> None:
         """Logga in debug, una volta, i dispositivi del gateway non gestiti.
 
-        Serve per aggiungere nuovi tipi (es. relè Z-Wave): con il logger
+        Serve per aggiungere nuovi tipi (es. dimmer Z-Wave): con il logger
         `custom_components.cherubini_meta` a debug l'utente può mandarci
         interfaccia e descrizione del dispositivo.
         """
